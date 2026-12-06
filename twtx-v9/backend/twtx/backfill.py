@@ -46,15 +46,23 @@ def live_history(engine, feed, store, settings, days: int = 25) -> None:
         d = prev_trading_day(d, settings.holidays)
         day_list.append(d)
     day_list.reverse()
+    # Quote-query rate limit is 50 / 10 s and there is a daily traffic quota (reset 08:00 on
+    # trading days). Old days are only fetched while plenty of quota remains, so today's gap
+    # backfill — which matters most — never runs into an exhausted quota.
+    ratio = feed.usage_remaining_ratio() if hasattr(feed, "usage_remaining_ratio") else None
+    fetch_old = ratio is None or ratio > 0.3
+    if not fetch_old:
+        log.warning("traffic quota low (%.0f%% left): skipping multi-day history fetch", ratio * 100)
     engine.history_mode = True
     for d in day_list:
         ticks = store.load_ticks(d)
         idx = store.load_index(d)
-        if not ticks and d < td:
+        if not ticks and d < td and fetch_old:
             try:
                 ticks = feed.history_ticks("TXF", d)
-                store.write_many(d, ticks)
-                time.sleep(0.25)  # stay well inside the history-query rate limit
+                if ticks:  # empty can mean quota exhausted: do not mark the day as landed
+                    store.write_many(d, ticks)
+                time.sleep(0.4)  # ≤ 25 queries / 10 s, half the 50 / 10 s quote-query limit
             except Exception as e:  # pragma: no cover - network
                 log.warning("history %s failed: %s", d, e)
                 ticks = []
@@ -71,7 +79,7 @@ def live_history(engine, feed, store, settings, days: int = 25) -> None:
                     continue
                 lim = last_dt.get(prod)
                 fetched += [t for t in got if lim is None or t.dt > lim]
-                time.sleep(0.25)
+                time.sleep(0.4)
             if fetched:
                 store.write_many(d, fetched)
             ticks = sorted(ticks + fetched, key=lambda t: t.dt)

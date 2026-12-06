@@ -143,7 +143,7 @@ class MockMarket:
         self.spot_h, self.spot_l = max(self.spot_h, self.spot), min(self.spot_l, self.spot)
         self.spot_amount += self.rng.uniform(0.4e8, 1.2e8)
         return MockQuoteIdxV1(
-            exchange="TSE", code="001", date=dt.date(), time=dt.time(), datetime=dt,
+            exchange="TSE", code="IX0001", date=dt.date(), time=dt.time(), datetime=dt,
             reference=f"{self.spot_ref:.2f}", open=f"{self.spot_o:.2f}", high=f"{self.spot_h:.2f}",
             low=f"{self.spot_l:.2f}", close=f"{self.spot:.2f}", amount_sum=f"{self.spot_amount:.0f}", amount=None,
         )

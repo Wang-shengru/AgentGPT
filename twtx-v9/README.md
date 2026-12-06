@@ -98,22 +98,30 @@ Mock 與 Live 的落地資料分開存放（`data/mock/`、`data/live/`），Moc
 
 ### 連線細節（依已安裝版本的實際簽名）
 
-開發時 `sinotrade.github.io` 被網路政策擋下，無法讀取 `llms-full.txt`；程式依**已安裝的 shioaji 1.7.11** 型別定義
-（`_core.pyi`）實作，並對舊版自動退回：
+開發時 `sinotrade.github.io` 被網路政策擋下；之後以官方 Claude Code 外掛（`claude plugin install shioaji`，
+文件版本 1.7.10）之 STREAMING / CONTRACTS / MIGRATION / MARKET_DATA / TROUBLESHOOTING 參考文件逐項核對，
+並以已安裝 shioaji 1.7.11 型別定義（`_core.pyi`）為準，對舊版自動退回：
 
 | 項目 | 1.7.x（主要） | 舊版退回 |
 |---|---|---|
-| 合約 | `api.Contracts.Futures["TXFR1"]`（亦嘗試 `.get()`、`.TXF.TXFR1`） | 同左 |
-| 指數 | `api.Contracts.Indexs.TSE["001"]` | `.TSE.TSE001` |
+| 合約 | Contract V2：`api.contracts.get("TXFR1")`（TXFR2 / MXFR1 / TMFR1 同） | 舊 `api.Contracts.Futures[...]`（1.7 已標棄用） |
+| 指數 | `api.contracts.get("IX0001")`（加權指數；**1.7 起舊代碼 `"001"` 已無法解析**） | `Indexs.TSE["IX0001"]` → `["001"]` |
 | 訂閱 | `api.subscribe(c, quote_type=QuoteType.Tick, version=QuoteVersion.v1)` | `api.quote.subscribe(...)` |
 | 回呼 | `set_on_tick_fop_v1_callback(cb)`，cb 收 **1 個參數** | `(exchange, tick)` 兩參數，皆以 `args[-1]` 取 tick |
-| 指數行情 | `QuoteType.Quote` + `on_quote_idx_v1`；無推送時每 5 秒 `api.snapshots` 補 | 基差改用 `tick.underlying_price` |
+| 指數行情 | `QuoteType.Quote` + `on_quote_idx_v1`（指數無 Tick 串流）；無推送時每 5 秒 `api.snapshots` 補 | 基差改用 `tick.underlying_price` |
 | 斷線 | `set_session_down_callback` → 指數退避重登並重新訂閱；`set_event_callback` 12＝重連中、13＝已重連 | `api.quote.set_event_callback` |
 | 登入 | `login(api_key, secret_key, subscribe_trade=False)` | 不支援該參數時去掉 |
 
 **唯讀強制**：原始碼不呼叫 `activate_ca` / `place_order` / `update_order` / `cancel_order` 或任何帳務函式；
 `tests/test_readonly.py` 掃描整個套件，`ReadOnlyApi` 也會在執行期攔下這些屬性。
-訂閱數共 8 筆（4 Tick＋3 BidAsk＋1 指數），歷史查詢間隔 0.25 秒，遠低於官方上限。
+訂閱數共 8 筆（4 Tick＋3 BidAsk＋1 指數）；即時訂閱不耗流量額度。
+
+**官方限制（已核對）**：行情查詢 50 次 / 10 秒、每人 5 條連線、每日登入 1000 次（反覆登入可能延長封鎖）；
+ticks / kbars / snapshots 在**流量額度用盡時回傳空結果而非錯誤**（交易日 08:00 重置）。
+因此啟動回補前先呼叫 `api.usage()`：剩餘額度 < 30% 時跳過多日歷史、只補當日缺口；歷史查詢間隔 0.4 秒（≤ 25 次 / 10 秒）；
+查到空資料的日期不落地，下次啟動會再補。其餘已核對項目：歷史 ts 為台北牆鐘奈秒（直接解碼、不 +8h）、
+1 分 K 為右標籤需減 1 分鐘、期貨 `api.ticks(date=D)` 涵蓋前一交易日 15:00 夜盤至 D 13:45、
+`QuoteIdxV1.amount_sum` 單位為元。
 
 ## 4. 欄位對應（已寫單元測試 `tests/test_field_mapping.py`）
 

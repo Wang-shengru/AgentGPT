@@ -95,16 +95,25 @@ class ShioajiFeed:
         log.info("shioaji %s logged in (simulation=%s)", getattr(sj, "__version__", "?"), self.settings.simulation)
 
     def _contracts_root(self) -> Any:
-        api = self.api
-        c = getattr(api, "Contracts", None)
-        if c is None:
-            c = getattr(api, "contracts", None)
-            if callable(c):
-                c = c()
-        return c
+        """Legacy uppercase facade (deprecated in 1.7, still works)."""
+        return getattr(self.api._api, "Contracts", None)
+
+    def _get_v2(self, code: str) -> Any:
+        """Contract V2 (1.7+): ``api.contracts.get(code)`` returns a contract or None."""
+        c = getattr(self.api._api, "contracts", None)
+        get = getattr(c, "get", None)
+        if callable(get):
+            try:
+                return get(code)
+            except Exception:
+                return None
+        return None
 
     def _resolve_future(self, root: str, code: str) -> Any:
-        fut = getattr(self._contracts_root(), "Futures")
+        c = self._get_v2(code)
+        if c is not None:
+            return c
+        fut = getattr(self._contracts_root(), "Futures", None)
         for fn in (lambda: fut[code], lambda: fut.get(code), lambda: getattr(getattr(fut, root), code),
                    lambda: getattr(fut, root)[code]):
             try:
@@ -116,15 +125,19 @@ class ShioajiFeed:
         raise LookupError(f"contract {code} not found")
 
     def _resolve_index(self) -> Any:
-        idx = getattr(self._contracts_root(), "Indexs")
-        for fn in (lambda: idx.TSE["001"], lambda: idx.TSE.TSE001, lambda: idx["001"], lambda: idx.get("001"),
-                   lambda: idx.TSE.get("001")):
+        # 1.7+: TAIEX is the exchange code IX0001 (the pre-1.7 code "001" no longer resolves)
+        c = self._get_v2("IX0001")
+        if c is not None:
+            return c
+        idx = getattr(self._contracts_root(), "Indexs", None)
+        for fn in (lambda: idx.TSE["IX0001"], lambda: idx.TSE["001"], lambda: idx.TSE.TSE001, lambda: idx["001"]):
             try:
                 c = fn()
                 if c is not None:
                     return c
             except Exception:
                 continue
+        log.warning("TAIEX index contract not found — basis falls back to tick.underlying_price")
         return None
 
     def _resolve_all(self) -> None:
@@ -230,12 +243,10 @@ class ShioajiFeed:
             self._subscribe(self.contracts[p], "BidAsk")
         idx = self.contracts.get("IDX")
         if idx is not None:
-            for qt in ("Quote", "Tick"):
-                try:
-                    self._subscribe(idx, qt)
-                    break
-                except Exception as e:
-                    log.info("index subscribe %s failed: %s", qt, e)
+            try:
+                self._subscribe(idx, "Quote")  # indexes publish only on the QUO topic (no tick stream)
+            except Exception as e:
+                log.warning("index subscribe failed: %s", e)
         # 8 subscriptions in total — far below the per-connection subscription limit.
 
     async def start(self) -> None:
@@ -284,7 +295,7 @@ class ShioajiFeed:
                 if snaps:
                     s = snaps[0]
                     dt = ts_to_local(int(s.ts))
-                    q = MockQuoteIdxV1("TSE", "001", dt.date(), dt.time(), dt, "", str(s.open), str(s.high), str(s.low),
+                    q = MockQuoteIdxV1("TSE", "IX0001", dt.date(), dt.time(), dt, "", str(s.open), str(s.high), str(s.low),
                                        str(s.close), str(s.total_amount), None)
                     q.reference = str(float(s.close) - float(s.change_price))
                     self.emit_raw("index", "IDX", q)
@@ -302,6 +313,20 @@ class ShioajiFeed:
                 pass
 
     # ------------------------------------------------------------------ history
+    def usage_remaining_ratio(self) -> Optional[float]:
+        """Share of today's market-data traffic quota still available (None if unknown).
+        When the quota is spent, ticks/kbars/snapshots silently return EMPTY results."""
+        try:
+            u = self.api.usage()
+            lim = float(getattr(u, "limit_bytes", 0) or 0)
+            rem = float(getattr(u, "remaining_bytes", 0) or 0)
+            log.info("shioaji usage: remaining %.0f / %.0f bytes, connections=%s", rem, lim,
+                     getattr(u, "connections", "?"))
+            return rem / lim if lim > 0 else None
+        except Exception as e:  # pragma: no cover
+            log.debug("usage() failed: %s", e)
+            return None
+
     def history_ticks(self, product: str, day: date) -> List[Any]:
         """api.ticks for one trading date (AllDay) mapped to engine ticks."""
         c = self.contracts[product]
